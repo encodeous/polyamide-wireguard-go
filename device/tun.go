@@ -8,7 +8,7 @@ package device
 import (
 	"fmt"
 
-	"github.com/encodeous/polyamide-wireguard-go/tun"
+	"github.com/encodeous/amide-io/tun"
 )
 
 const DefaultMTU = 1420

@@ -20,10 +20,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
-	"github.com/encodeous/polyamide-wireguard-go/conn/bindtest"
-	"github.com/encodeous/polyamide-wireguard-go/tun"
-	"github.com/encodeous/polyamide-wireguard-go/tun/tuntest"
+	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/tun"
+	"github.com/encodeous/amide-io/tun/tuntest"
+	"github.com/encodeous/amide-io/udp"
+	"github.com/encodeous/amide-io/udp/udptest"
 )
 
 // uapiCfg returns a string that contains cfg formatted use with IpcSet.
@@ -151,11 +152,12 @@ func (pair *testPair) Send(tb testing.TB, ping SendDirection, done chan struct{}
 // genTestPair creates a testPair.
 func genTestPair(tb testing.TB, realSocket bool) (pair testPair) {
 	cfg, endpointCfg := genConfigs(tb)
-	var binds [2]conn.Bind
+	pool := newTestPool(tb)
+	var binds [2]udp.Socket
 	if realSocket {
-		binds[0], binds[1] = conn.NewDefaultBind(), conn.NewDefaultBind()
+		binds[0], binds[1] = udp.NewSocket(), udp.NewSocket()
 	} else {
-		binds = bindtest.NewChannelBinds()
+		binds = udptest.NewChannelSockets()
 	}
 	// Bring up a ChannelTun for each config.
 	for i := range pair {
@@ -166,7 +168,7 @@ func genTestPair(tb testing.TB, realSocket bool) (pair testPair) {
 		if _, ok := tb.(*testing.B); ok && !testing.Verbose() {
 			level = LogLevelError
 		}
-		p.dev = NewDevice(p.tun.TUN(), binds[i], NewLogger(level, fmt.Sprintf("dev%d: ", i)))
+		p.dev = NewDevice(p.tun.TUN(), binds[i], pool, NewLogger(level, fmt.Sprintf("dev%d: ", i)))
 		if err := p.dev.IpcSet(cfg[i]); err != nil {
 			tb.Errorf("failed to configure device %d: %v", i, err)
 			p.dev.Close()
@@ -423,29 +425,29 @@ type fakeBindSized struct {
 	size int
 }
 
-func (b *fakeBindSized) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err error) {
-	return nil, 0, nil
+func (b *fakeBindSized) Open(port uint16) (v4, v6 udp.ReceiveFunc, actualPort uint16, err error) {
+	return nil, nil, 0, nil
 }
-func (b *fakeBindSized) Close() error                                  { return nil }
-func (b *fakeBindSized) SetMark(mark uint32) error                     { return nil }
-func (b *fakeBindSized) Send(bufs [][]byte, ep conn.Endpoint) error    { return nil }
-func (b *fakeBindSized) ParseEndpoint(s string) (conn.Endpoint, error) { return nil, nil }
-func (b *fakeBindSized) BatchSize() int                                { return b.size }
+func (b *fakeBindSized) Close() error                                 { return nil }
+func (b *fakeBindSized) SetMark(mark uint32) error                    { return nil }
+func (b *fakeBindSized) Send(bufs []mem.Buf, ep udp.Endpoint) error   { return nil }
+func (b *fakeBindSized) ParseEndpoint(s string) (udp.Endpoint, error) { return nil, nil }
+func (b *fakeBindSized) BatchSize() int                               { return b.size }
 
 type fakeTUNDeviceSized struct {
 	size int
 }
 
 func (t *fakeTUNDeviceSized) File() *os.File { return nil }
-func (t *fakeTUNDeviceSized) Read(bufs [][]byte, sizes []int, offset int) (n int, err error) {
+func (t *fakeTUNDeviceSized) Read(c *mem.PoolCache, bufs []mem.Buf) (n int, err error) {
 	return 0, nil
 }
-func (t *fakeTUNDeviceSized) Write(bufs [][]byte, offset int) (int, error) { return 0, nil }
-func (t *fakeTUNDeviceSized) MTU() (int, error)                            { return 0, nil }
-func (t *fakeTUNDeviceSized) Name() (string, error)                        { return "", nil }
-func (t *fakeTUNDeviceSized) Events() <-chan tun.Event                     { return nil }
-func (t *fakeTUNDeviceSized) Close() error                                 { return nil }
-func (t *fakeTUNDeviceSized) BatchSize() int                               { return t.size }
+func (t *fakeTUNDeviceSized) Write(bufs []mem.Buf) (int, error) { return 0, nil }
+func (t *fakeTUNDeviceSized) MTU() (int, error)                 { return 0, nil }
+func (t *fakeTUNDeviceSized) Name() (string, error)             { return "", nil }
+func (t *fakeTUNDeviceSized) Events() <-chan tun.Event          { return nil }
+func (t *fakeTUNDeviceSized) Close() error                      { return nil }
+func (t *fakeTUNDeviceSized) BatchSize() int                    { return t.size }
 
 func TestBatchSize(t *testing.T) {
 	d := Device{}

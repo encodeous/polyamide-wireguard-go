@@ -3,10 +3,10 @@
 package device
 
 import (
-	"github.com/encodeous/polyamide-wireguard-go/conn"
-	"github.com/encodeous/polyamide-wireguard-go/rwcancel"
+	"github.com/encodeous/amide-io/rwcancel"
+	"github.com/encodeous/amide-io/udp"
 )
 
-func (device *Device) startRouteListener(_ conn.Bind) (*rwcancel.RWCancel, error) {
+func (device *Device) startRouteListener(_ udp.Socket) (*rwcancel.RWCancel, error) {
 	return nil, nil
 }

@@ -20,15 +20,12 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
-	"github.com/encodeous/polyamide-wireguard-go/rwcancel"
+	"github.com/encodeous/amide-io/rwcancel"
+	"github.com/encodeous/amide-io/udp"
 )
 
-func (device *Device) startRouteListener(bind conn.Bind) (*rwcancel.RWCancel, error) {
-	if !conn.StdNetSupportsStickySockets {
-		return nil, nil
-	}
-	if _, ok := bind.(*conn.StdNetBind); !ok {
+func (device *Device) startRouteListener(bind udp.Socket) (*rwcancel.RWCancel, error) {
+	if !udp.StickySockets(bind) {
 		return nil, nil
 	}
 
@@ -47,10 +44,10 @@ func (device *Device) startRouteListener(bind conn.Bind) (*rwcancel.RWCancel, er
 	return netlinkCancel, nil
 }
 
-func (device *Device) routineRouteListener(_ conn.Bind, netlinkSock int, netlinkCancel *rwcancel.RWCancel) {
+func (device *Device) routineRouteListener(_ udp.Socket, netlinkSock int, netlinkCancel *rwcancel.RWCancel) {
 	type peerEndpointPtr struct {
 		peer     *Peer
-		endpoint *conn.Endpoint
+		endpoint *udp.Endpoint
 	}
 	var reqPeer map[uint32]peerEndpointPtr
 	var reqPeerLock sync.Mutex
@@ -115,7 +112,7 @@ func (device *Device) routineRouteListener(_ conn.Bind, netlinkSock int, netlink
 									pePtr.peer.endpoint.Unlock()
 									break
 								}
-								if uint32(pePtr.peer.endpoint.val.(*conn.StdNetEndpoint).SrcIfidx()) == ifidx {
+								if uint32(pePtr.peer.endpoint.val.SrcIfidx()) == ifidx {
 									pePtr.peer.endpoint.Unlock()
 									break
 								}
@@ -139,7 +136,7 @@ func (device *Device) routineRouteListener(_ conn.Bind, netlinkSock int, netlink
 							peer.endpoint.Unlock()
 							continue
 						}
-						nativeEP, _ := peer.endpoint.val.(*conn.StdNetEndpoint)
+						nativeEP := peer.endpoint.val
 						if nativeEP == nil {
 							peer.endpoint.Unlock()
 							continue

@@ -11,10 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
+	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/rwcancel"
+	"github.com/encodeous/amide-io/tun"
+	"github.com/encodeous/amide-io/udp"
 	"github.com/encodeous/polyamide-wireguard-go/ratelimiter"
-	"github.com/encodeous/polyamide-wireguard-go/rwcancel"
-	"github.com/encodeous/polyamide-wireguard-go/tun"
 )
 
 type Device struct {
@@ -40,7 +41,7 @@ type Device struct {
 	net struct {
 		stopping sync.WaitGroup
 		sync.RWMutex
-		bind          conn.Bind // bind interface
+		bind          udp.Socket // bind interface
 		netlinkCancel *rwcancel.RWCancel
 		port          uint16 // listening port
 		fwmark        uint32 // mark value (0 = disabled)
@@ -70,7 +71,7 @@ type Device struct {
 	pool struct {
 		inboundElementsContainer  *WaitPool
 		outboundElementsContainer *WaitPool
-		messageBuffers            *WaitPool
+		buffers                   *mem.Pool // packet buffers, fixed at construction
 		inboundElements           *WaitPool
 		outboundElements          *WaitPool
 	}
@@ -281,8 +282,13 @@ func (device *Device) SetPrivateKey(sk NoisePrivateKey) error {
 	return nil
 }
 
-func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
+// NewDevice creates a device whose packet buffers come from pool, which must
+// have room to build messages in place; see MessageTransportHeaderSize and
+// MessageTailroom.
+func NewDevice(tunDevice tun.Device, bind udp.Socket, pool *mem.Pool, logger *Logger) *Device {
+	checkPool(pool)
 	device := new(Device)
+	device.pool.buffers = pool
 	device.state.state.Store(uint32(deviceStateDown))
 	device.closed = make(chan struct{})
 	device.log = logger
@@ -435,7 +441,7 @@ func closeBindLocked(device *Device) error {
 	return err
 }
 
-func (device *Device) Bind() conn.Bind {
+func (device *Device) Bind() udp.Socket {
 	device.net.Lock()
 	defer device.net.Unlock()
 	return device.net.bind
@@ -484,13 +490,19 @@ func (device *Device) BindUpdate() error {
 
 	// bind to new port
 	var err error
-	var recvFns []conn.ReceiveFunc
+	var recvFns []udp.ReceiveFunc
 	netc := &device.net
 
-	recvFns, netc.port, err = netc.bind.Open(netc.port)
+	v4, v6, port, err := netc.bind.Open(netc.port)
 	if err != nil {
 		netc.port = 0
 		return err
+	}
+	netc.port = port
+	for _, fn := range []udp.ReceiveFunc{v4, v6} {
+		if fn != nil {
+			recvFns = append(recvFns, fn)
+		}
 	}
 
 	netc.netlinkCancel, err = device.startRouteListener(netc.bind)

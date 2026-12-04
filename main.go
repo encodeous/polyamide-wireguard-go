@@ -14,10 +14,10 @@ import (
 	"runtime"
 	"strconv"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
+	"github.com/encodeous/amide-io/tun"
+	"github.com/encodeous/amide-io/udp"
 	"github.com/encodeous/polyamide-wireguard-go/device"
 	"github.com/encodeous/polyamide-wireguard-go/ipc"
-	"github.com/encodeous/polyamide-wireguard-go/tun"
 	"golang.org/x/sys/unix"
 )
 
@@ -222,7 +222,12 @@ func main() {
 		return
 	}
 
-	device := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
+	pool, err := newPool()
+	if err != nil {
+		logger.Errorf("Failed to reserve packet buffers: %v", err)
+		os.Exit(ExitSetupFailed)
+	}
+	device := device.NewDevice(tdev, udp.NewSocket(), pool, logger)
 
 	logger.Verbosef("Device started")
 

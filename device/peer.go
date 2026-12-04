@@ -12,7 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
+	"github.com/encodeous/amide-io/mem"
+	"github.com/encodeous/amide-io/udp"
 )
 
 type Peer struct {
@@ -27,7 +28,7 @@ type Peer struct {
 
 	endpoint struct {
 		sync.Mutex
-		val            conn.Endpoint
+		val            udp.Endpoint
 		clearSrcOnTx   bool // signal to val.ClearSrc() prior to next packet transmission
 		disableRoaming bool
 	}
@@ -113,7 +114,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 	return peer, nil
 }
 
-func (peer *Peer) SendBuffers(buffers [][]byte) error {
+func (peer *Peer) SendBuffers(buffers []mem.Buf) error {
 	peer.device.net.RLock()
 	defer peer.device.net.RUnlock()
 
@@ -137,7 +138,7 @@ func (peer *Peer) SendBuffers(buffers [][]byte) error {
 	if err == nil {
 		var totalLen uint64
 		for _, b := range buffers {
-			totalLen += uint64(len(b))
+			totalLen += uint64(b.Len())
 		}
 		peer.txBytes.Add(totalLen)
 	}
@@ -276,7 +277,7 @@ func (peer *Peer) Stop() {
 	peer.ZeroAndFlushAll()
 }
 
-func (peer *Peer) SetEndpointFromPacket(endpoint conn.Endpoint) {
+func (peer *Peer) SetEndpointFromPacket(endpoint udp.Endpoint) {
 	peer.endpoint.Lock()
 	defer peer.endpoint.Unlock()
 	if peer.endpoint.disableRoaming {

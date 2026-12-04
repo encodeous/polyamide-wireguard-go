@@ -6,7 +6,11 @@
 package device
 
 import (
+	"fmt"
 	"sync"
+
+	"github.com/encodeous/amide-io/mem"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 type WaitPool struct {
@@ -55,9 +59,6 @@ func (device *Device) PopulatePools() {
 		s := make([]*QueueOutboundElement, 0, device.BatchSize())
 		return &QueueOutboundElementsContainer{elems: s}
 	})
-	device.pool.messageBuffers = NewWaitPool(PreallocatedBuffersPerPool, func() any {
-		return new([MaxMessageSize]byte)
-	})
 	device.pool.inboundElements = NewWaitPool(PreallocatedBuffersPerPool, func() any {
 		return new(QueueInboundElement)
 	})
@@ -94,12 +95,35 @@ func (device *Device) PutOutboundElementsContainer(c *QueueOutboundElementsConta
 	device.pool.outboundElementsContainer.Put(c)
 }
 
-func (device *Device) GetMessageBuffer() *[MaxMessageSize]byte {
-	return device.pool.messageBuffers.Get().(*[MaxMessageSize]byte)
+// Message buffers come from the device's pool, which its owner may share, so
+// that a buffer moves between the device and its owner without a copy. A
+// plaintext packet is encrypted in place: its transport header is written into
+// the buffer's headroom, and its padding and tag into its tailroom.
+
+// MessageTailroom is the most a transport message adds after its plaintext:
+// padding and the authentication tag.
+const MessageTailroom = PaddingMultiple - 1 + chacha20poly1305.Overhead
+
+// checkPool panics if pool's buffers cannot hold messages built in place.
+func checkPool(pool *mem.Pool) {
+	if pool == nil || pool.Headroom() < MessageTransportHeaderSize || pool.Tailroom() < MessageTailroom {
+		panic(fmt.Sprintf("device: a pool needs %d bytes of headroom and %d of tailroom", MessageTransportHeaderSize, MessageTailroom))
+	}
+	if pool.MaxPacketSize() < MaxMessageSize {
+		panic(fmt.Sprintf("device: a pool needs buffers for %d-byte messages", MaxMessageSize))
+	}
 }
 
-func (device *Device) PutMessageBuffer(msg *[MaxMessageSize]byte) {
-	device.pool.messageBuffers.Put(msg)
+// releaseBuffer releases b. A zero b is ignored.
+func releaseBuffer(b mem.Buf) {
+	if b.Valid() {
+		b.Release()
+	}
+}
+
+// copyMessage returns a buffer from the pool holding msg, or false if the pool is empty.
+func (device *Device) copyMessage(msg []byte) (mem.Buf, bool) {
+	return device.pool.buffers.Copy(msg)
 }
 
 func (device *Device) GetInboundElement() *QueueInboundElement {

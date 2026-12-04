@@ -10,8 +10,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
-	"github.com/encodeous/polyamide-wireguard-go/tun/tuntest"
+	"github.com/encodeous/amide-io/tun/tuntest"
+	"github.com/encodeous/amide-io/udp"
 )
 
 func TestCurveWrappers(t *testing.T) {
@@ -37,9 +37,11 @@ func randDevice(t *testing.T) *Device {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pool := newTestPool(t)
 	tun := tuntest.NewChannelTUN()
 	logger := NewLogger(LogLevelError, "")
-	device := NewDevice(tun.TUN(), conn.NewDefaultBind(), logger)
+	device := NewDevice(tun.TUN(), udp.NewSocket(), pool, logger)
+	t.Cleanup(device.Close)
 	device.SetPrivateKey(sk)
 	return device
 }

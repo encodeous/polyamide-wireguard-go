@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/encodeous/polyamide-wireguard-go/conn"
+	"github.com/encodeous/amide-io/udp"
 	"github.com/encodeous/polyamide-wireguard-go/device"
 	"github.com/encodeous/polyamide-wireguard-go/ipc"
 
-	"github.com/encodeous/polyamide-wireguard-go/tun"
+	"github.com/encodeous/amide-io/tun"
 )
 
 const (
@@ -49,7 +49,12 @@ func main() {
 		os.Exit(ExitSetupFailed)
 	}
 
-	device := device.NewDevice(tun, conn.NewDefaultBind(), logger)
+	pool, err := newPool()
+	if err != nil {
+		logger.Errorf("Failed to reserve packet buffers: %v", err)
+		os.Exit(ExitSetupFailed)
+	}
+	device := device.NewDevice(tun, udp.NewSocket(), pool, logger)
 	err = device.Up()
 	if err != nil {
 		logger.Errorf("Failed to bring up device: %v", err)

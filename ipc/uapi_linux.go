@@ -9,7 +9,7 @@ import (
 	"net"
 	"os"
 
-	"github.com/encodeous/polyamide-wireguard-go/rwcancel"
+	"github.com/encodeous/amide-io/rwcancel"
 	"golang.org/x/sys/unix"
 )
 

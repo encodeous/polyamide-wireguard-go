@@ -5,12 +5,12 @@
 
 package device
 
-import "github.com/encodeous/polyamide-wireguard-go/conn"
+import "github.com/encodeous/amide-io/udp"
 
 /* Reduce memory consumption for Android */
 
 const (
-	QueueStagedSize            = conn.IdealBatchSize
+	QueueStagedSize            = udp.IdealBatchSize
 	QueueOutboundSize          = 1024
 	QueueInboundSize           = 1024
 	QueueHandshakeSize         = 1024
