@@ -11,8 +11,8 @@ import "github.com/encodeous/amide-io/udp"
 
 const (
 	QueueStagedSize            = udp.IdealBatchSize
-	QueueOutboundSize          = 1024
-	QueueInboundSize           = 1024
+	QueueOutboundSize          = 256
+	QueueInboundSize           = 256
 	QueueHandshakeSize         = 1024
 	MaxSegmentSize             = (1 << 16) - 1 // largest possible UDP datagram
 	PreallocatedBuffersPerPool = 4096

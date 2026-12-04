@@ -49,9 +49,10 @@ type Peer struct {
 	}
 
 	queue struct {
-		staged   chan *QueueOutboundElementsContainer // staged packets before a handshake is available
-		outbound *autodrainingOutboundQueue           // sequential ordering of udp transmission
-		inbound  *autodrainingInboundQueue            // sequential ordering of tun writing
+		staged        chan *QueueOutboundElementsContainer // staged packets before a handshake is available
+		stagedPackets atomic.Int64                         // packets in staged
+		outbound      *autodrainingOutboundQueue           // sequential ordering of udp transmission
+		inbound       *autodrainingInboundQueue            // sequential ordering of tun writing
 	}
 
 	cookieGenerator             CookieGenerator

@@ -200,15 +200,22 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv udp.ReceiveF
 				continue
 			}
 
+			// A handshake can wait long in its queue: give it a buffer of its
+			// own, rather than hold a block shared with the rest of its read.
+			buf, ok := cache.Fit(bufs[i])
+			bufs[i] = mem.Buf{}
+			if !ok {
+				continue
+			}
 			select {
 			case device.queue.handshake.c <- QueueHandshakeElement{
 				msgType:  msgType,
-				buffer:   bufs[i],
-				packet:   packet,
+				buffer:   buf,
+				packet:   buf.Packet(),
 				endpoint: endpoints[i],
 			}:
-				bufs[i] = mem.Buf{}
 			default:
+				cache.Put(buf)
 			}
 		}
 		// release the buffers of packets that were not handed on

@@ -12,8 +12,8 @@ package device
 // them further.
 var (
 	QueueStagedSize                   = 128
-	QueueOutboundSize                 = 1024
-	QueueInboundSize                  = 1024
+	QueueOutboundSize                 = 256
+	QueueInboundSize                  = 256
 	QueueHandshakeSize                = 1024
 	PreallocatedBuffersPerPool uint32 = 1024
 )

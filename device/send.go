@@ -94,10 +94,9 @@ func (peer *Peer) SendKeepalive() {
 		}
 		elemsContainer := peer.device.GetOutboundElementsContainer()
 		elemsContainer.elems = append(elemsContainer.elems, elem)
-		select {
-		case peer.queue.staged <- elemsContainer:
+		if peer.pushStaged(elemsContainer) {
 			peer.device.log.Verbosef("%v - Sending keepalive packet", peer)
-		default:
+		} else {
 			releaseBuffer(elem.buffer)
 			peer.device.PutOutboundElement(elem)
 			peer.device.PutOutboundElementsContainer(elemsContainer)
@@ -352,22 +351,36 @@ func (device *Device) RoutineReadFromTUN() {
 	}
 }
 
+// MaxStagedPackets is the most packets staged for a peer, such as while it has
+// no session.
+const MaxStagedPackets = 1024
+
+// StagePackets stages elems, or drops them if the peer already has
+// QueueStagedSize batches or MaxStagedPackets packets staged. Packets come from
+// a fixed pool, so staging is bounded by packets, not only batches; and staged
+// packets wait for a session, which newer ones would wait for no less, so the
+// queue keeps what it has.
 func (peer *Peer) StagePackets(elems *QueueOutboundElementsContainer) {
-	for {
-		select {
-		case peer.queue.staged <- elems:
-			return
-		default:
-		}
-		select {
-		case tooOld := <-peer.queue.staged:
-			for _, elem := range tooOld.elems {
-				releaseBuffer(elem.buffer)
-				peer.device.PutOutboundElement(elem)
-			}
-			peer.device.PutOutboundElementsContainer(tooOld)
-		default:
-		}
+	if peer.queue.stagedPackets.Load()+int64(len(elems.elems)) <= MaxStagedPackets && peer.pushStaged(elems) {
+		return
+	}
+	for _, elem := range elems.elems {
+		releaseBuffer(elem.buffer)
+		peer.device.PutOutboundElement(elem)
+	}
+	peer.device.PutOutboundElementsContainer(elems)
+}
+
+// pushStaged stages c if the queue has room for another batch.
+func (peer *Peer) pushStaged(c *QueueOutboundElementsContainer) bool {
+	n := int64(len(c.elems))
+	peer.queue.stagedPackets.Add(n)
+	select {
+	case peer.queue.staged <- c:
+		return true
+	default:
+		peer.queue.stagedPackets.Add(-n)
+		return false
 	}
 }
 
@@ -387,6 +400,7 @@ top:
 		var elemsContainerOOO *QueueOutboundElementsContainer
 		select {
 		case elemsContainer := <-peer.queue.staged:
+			peer.queue.stagedPackets.Add(-int64(len(elemsContainer.elems)))
 			i := 0
 			for _, elem := range elemsContainer.elems {
 				elem.peer = peer
@@ -442,6 +456,7 @@ func (peer *Peer) FlushStagedPackets() {
 	for {
 		select {
 		case elemsContainer := <-peer.queue.staged:
+			peer.queue.stagedPackets.Add(-int64(len(elemsContainer.elems)))
 			for _, elem := range elemsContainer.elems {
 				releaseBuffer(elem.buffer)
 				peer.device.PutOutboundElement(elem)
