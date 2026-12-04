@@ -12,7 +12,7 @@ func (device *Device) DisableSomeRoamingForBrokenMobileSemantics() {
 	device.peers.RLock()
 	for _, peer := range device.peers.keyMap {
 		peer.endpoint.Lock()
-		peer.endpoint.disableRoaming = peer.endpoint.val != nil
+		peer.endpoint.disableRoaming = len(peer.endpoint.val) != 0
 		peer.endpoint.Unlock()
 	}
 	device.peers.RUnlock()

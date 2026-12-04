@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/encodeous/amide-io/udp"
 	"github.com/encodeous/polyamide-wireguard-go/ipc"
 )
 
@@ -105,8 +106,8 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 			peer.handshake.mutex.RUnlock()
 			sendf("protocol_version=1")
 			peer.endpoint.Lock()
-			if peer.endpoint.val != nil {
-				sendf("endpoint=%s", peer.endpoint.val.DstToString())
+			if len(peer.endpoint.val) != 0 {
+				sendf("endpoint=%s", peer.endpoint.val[0].DstToString())
 			}
 			peer.endpoint.Unlock()
 
@@ -260,7 +261,7 @@ func (peer *ipcSetPeer) handlePostConfig() {
 		return
 	}
 	if peer.created {
-		peer.endpoint.disableRoaming = peer.device.net.brokenRoaming && peer.endpoint.val != nil
+		peer.endpoint.disableRoaming = peer.device.net.brokenRoaming && len(peer.endpoint.val) != 0
 	}
 	if peer.device.isUp() {
 		peer.Start()
@@ -345,7 +346,7 @@ func (device *Device) handlePeerLine(peer *ipcSetPeer, key, value string) error 
 		}
 		peer.endpoint.Lock()
 		defer peer.endpoint.Unlock()
-		peer.endpoint.val = endpoint
+		peer.endpoint.val = []udp.Endpoint{endpoint}
 
 	case "persistent_keepalive_interval":
 		device.log.Verbosef("%v - UAPI: Updating persistent keepalive interval", peer.Peer)

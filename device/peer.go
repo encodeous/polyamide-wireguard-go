@@ -8,6 +8,7 @@ package device
 import (
 	"container/list"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,9 +29,11 @@ type Peer struct {
 
 	endpoint struct {
 		sync.Mutex
-		val            udp.Endpoint
+		val            []udp.Endpoint
 		clearSrcOnTx   bool // signal to val.ClearSrc() prior to next packet transmission
 		disableRoaming bool
+		lastInitIndex  int
+		preferRoaming  bool // the endpoint from roaming will be set as the first index
 	}
 
 	timers struct {
@@ -39,6 +42,7 @@ type Peer struct {
 		newHandshake            *Timer
 		zeroKeyMaterial         *Timer
 		persistentKeepalive     *Timer
+		lastReceived            atomic.Int64
 		handshakeAttempts       atomic.Uint32
 		needAnotherKeepalive    atomic.Bool
 		sentLastMinuteHandshake atomic.Bool
@@ -115,7 +119,7 @@ func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {
 	return peer, nil
 }
 
-func (peer *Peer) SendBuffers(buffers []mem.Buf) error {
+func (peer *Peer) SendBuffers(buffers []mem.Buf, eps []udp.Endpoint) error {
 	peer.device.net.RLock()
 	defer peer.device.net.RUnlock()
 
@@ -124,26 +128,49 @@ func (peer *Peer) SendBuffers(buffers []mem.Buf) error {
 	}
 
 	peer.endpoint.Lock()
-	endpoint := peer.endpoint.val
-	if endpoint == nil {
+	endpoints := peer.endpoint.val
+	if len(endpoints) == 0 {
 		peer.endpoint.Unlock()
 		return errors.New("no known endpoint for peer")
 	}
 	if peer.endpoint.clearSrcOnTx {
-		endpoint.ClearSrc()
+		for _, ep := range endpoints {
+			ep.ClearSrc()
+		}
+		for _, ep := range eps {
+			if ep != nil {
+				ep.ClearSrc()
+			}
+		}
 		peer.endpoint.clearSrcOnTx = false
 	}
 	peer.endpoint.Unlock()
 
-	err := peer.device.net.bind.Send(buffers, endpoint)
-	if err == nil {
-		var totalLen uint64
-		for _, b := range buffers {
-			totalLen += uint64(b.Len())
+	// send each run of buffers for the same endpoint in one batch; a nil
+	// endpoint is the default one
+	var anyError error
+	for start := 0; start < len(buffers); {
+		end := start + 1
+		for end < len(buffers) && eps[end] == eps[start] {
+			end++
 		}
-		peer.txBytes.Add(totalLen)
+		ep := eps[start]
+		if ep == nil {
+			ep = endpoints[0]
+		}
+		err := peer.device.net.bind.Send(buffers[start:end], ep)
+		if err == nil {
+			var totalLen uint64
+			for _, b := range buffers[start:end] {
+				totalLen += uint64(b.Len())
+			}
+			peer.txBytes.Add(totalLen)
+		} else {
+			anyError = err
+		}
+		start = end
 	}
-	return err
+	return anyError
 }
 
 func (peer *Peer) String() string {
@@ -280,18 +307,58 @@ func (peer *Peer) Stop() {
 
 func (peer *Peer) SetEndpointFromPacket(endpoint udp.Endpoint) {
 	peer.endpoint.Lock()
-	defer peer.endpoint.Unlock()
 	if peer.endpoint.disableRoaming {
+		peer.endpoint.Unlock()
 		return
 	}
 	peer.endpoint.clearSrcOnTx = false
-	peer.endpoint.val = endpoint
+	destination := endpoint.DstIPPort()
+	learned := !slices.ContainsFunc(peer.endpoint.val, func(known udp.Endpoint) bool { return known.DstIPPort() == destination })
+	if peer.endpoint.preferRoaming || len(peer.endpoint.val) == 0 {
+		if len(peer.endpoint.val) == 0 {
+			peer.endpoint.val = append(peer.endpoint.val, endpoint)
+		} else {
+			peer.endpoint.val[0] = endpoint
+		}
+	}
+	peer.endpoint.Unlock()
+	if learned && peer.device.hooks.EndpointLearned != nil {
+		peer.device.hooks.EndpointLearned(peer, endpoint)
+	}
+}
+
+// SetEndpoints configures the endpoints of the peer. The first is the default
+// for packets sent without an endpoint.
+func (peer *Peer) SetEndpoints(endpoints []udp.Endpoint) {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	peer.endpoint.val = endpoints
+}
+
+// HasEndpoints reports whether the peer has an endpoint.
+func (peer *Peer) HasEndpoints() bool {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	return len(peer.endpoint.val) != 0
+}
+
+// SetPreferRoaming sets whether an endpoint learned from a packet replaces the
+// peer's default endpoint, rather than only being used while it has none.
+func (peer *Peer) SetPreferRoaming(val bool) {
+	peer.endpoint.Lock()
+	defer peer.endpoint.Unlock()
+	peer.endpoint.preferRoaming = val
+}
+
+// LastReceivedPacket returns when the peer last sent an authenticated packet.
+func (peer *Peer) LastReceivedPacket() time.Time {
+	return time.Unix(0, peer.timers.lastReceived.Load())
 }
 
 func (peer *Peer) markEndpointSrcForClearing() {
 	peer.endpoint.Lock()
 	defer peer.endpoint.Unlock()
-	if peer.endpoint.val == nil {
+	if len(peer.endpoint.val) == 0 {
 		return
 	}
 	peer.endpoint.clearSrcOnTx = true

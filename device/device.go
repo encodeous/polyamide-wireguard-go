@@ -55,8 +55,12 @@ type Device struct {
 	}
 
 	peers struct {
-		sync.RWMutex // protects keyMap
+		sync.RWMutex // protects keyMap and retired
 		keyMap       map[NoisePublicKey]*Peer
+		// retired are recently removed peers. A goroutine that saw a peer
+		// running just before it was removed can still queue packets for it,
+		// so their queues are flushed again later.
+		retired []retiredPeer
 	}
 
 	rate struct {
@@ -64,6 +68,7 @@ type Device struct {
 		limiter        ratelimiter.Ratelimiter
 	}
 
+	hooks         Hooks // fixed at construction
 	allowedips    AllowedIPs
 	indexTable    IndexTable
 	cookieChecker CookieChecker
@@ -132,8 +137,47 @@ func removePeerLocked(device *Device, peer *Peer, key NoisePublicKey) {
 	device.allowedips.RemoveByPeer(peer)
 	peer.Stop()
 
+	// Drain the peer's queues now instead of leaving it to their finalizers,
+	// which may run on a goroutine that is not allowed to receive from them
+	// (for example, outside a testing/synctest bubble).
+	device.flushPeerQueues(peer)
+	runtime.SetFinalizer(peer.queue.inbound, nil)
+	runtime.SetFinalizer(peer.queue.outbound, nil)
+	device.flushRetiredLocked(time.Now().Add(-retiredFlushPeriod))
+	device.peers.retired = append(device.peers.retired, retiredPeer{peer: peer, at: time.Now()})
+
 	// remove from peer map
 	delete(device.peers.keyMap, key)
+}
+
+// retiredFlushPeriod is how long a removed peer's queues are flushed again for
+// packets queued by goroutines that raced with its removal.
+const retiredFlushPeriod = time.Minute
+
+type retiredPeer struct {
+	peer *Peer
+	at   time.Time
+}
+
+// flushPeerQueues releases the packets queued for peer.
+func (device *Device) flushPeerQueues(peer *Peer) {
+	peer.FlushStagedPackets()
+	device.flushInboundQueue(peer.queue.inbound)
+	device.flushOutboundQueue(peer.queue.outbound)
+}
+
+// flushRetiredLocked flushes the queues of retired peers, then forgets those
+// retired before cutoff. The caller must hold device.peers.Lock().
+func (device *Device) flushRetiredLocked(cutoff time.Time) {
+	kept := device.peers.retired[:0]
+	for _, r := range device.peers.retired {
+		device.flushPeerQueues(r.peer)
+		if r.at.After(cutoff) {
+			kept = append(kept, r)
+		}
+	}
+	clear(device.peers.retired[len(kept):])
+	device.peers.retired = kept
 }
 
 // changeState attempts to change the device state to match want.
@@ -286,9 +330,16 @@ func (device *Device) SetPrivateKey(sk NoisePrivateKey) error {
 // have room to build messages in place; see MessageTransportHeaderSize and
 // MessageTailroom.
 func NewDevice(tunDevice tun.Device, bind udp.Socket, pool *mem.Pool, logger *Logger) *Device {
+	return NewDeviceWithHooks(tunDevice, bind, pool, logger, Hooks{})
+}
+
+// NewDeviceWithHooks is NewDevice for a device that reports packets and
+// endpoints to hooks.
+func NewDeviceWithHooks(tunDevice tun.Device, bind udp.Socket, pool *mem.Pool, logger *Logger, hooks Hooks) *Device {
 	checkPool(pool)
 	device := new(Device)
 	device.pool.buffers = pool
+	device.hooks = hooks
 	device.state.state.Store(uint32(deviceStateDown))
 	device.closed = make(chan struct{})
 	device.log = logger
@@ -398,6 +449,11 @@ func (device *Device) Close() {
 	device.queue.decryption.wg.Done()
 	device.queue.handshake.wg.Done()
 	device.state.stopping.Wait()
+
+	// Nothing queues packets any more: release those queued for removed peers.
+	device.peers.Lock()
+	device.flushRetiredLocked(time.Now().Add(time.Hour))
+	device.peers.Unlock()
 
 	device.rate.limiter.Close()
 

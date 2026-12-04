@@ -108,11 +108,11 @@ func (device *Device) routineRouteListener(_ udp.Socket, netlinkSock int, netlin
 									break
 								}
 								pePtr.peer.endpoint.Lock()
-								if &pePtr.peer.endpoint.val != pePtr.endpoint {
+								if len(pePtr.peer.endpoint.val) == 0 || &pePtr.peer.endpoint.val[0] != pePtr.endpoint {
 									pePtr.peer.endpoint.Unlock()
 									break
 								}
-								if uint32(pePtr.peer.endpoint.val.SrcIfidx()) == ifidx {
+								if uint32(pePtr.peer.endpoint.val[0].SrcIfidx()) == ifidx {
 									pePtr.peer.endpoint.Unlock()
 									break
 								}
@@ -132,11 +132,11 @@ func (device *Device) routineRouteListener(_ udp.Socket, netlinkSock int, netlin
 					i := uint32(1)
 					for _, peer := range device.peers.keyMap {
 						peer.endpoint.Lock()
-						if peer.endpoint.val == nil {
+						if len(peer.endpoint.val) == 0 {
 							peer.endpoint.Unlock()
 							continue
 						}
-						nativeEP := peer.endpoint.val
+						nativeEP := peer.endpoint.val[0]
 						if nativeEP == nil {
 							peer.endpoint.Unlock()
 							continue
@@ -185,7 +185,7 @@ func (device *Device) routineRouteListener(_ udp.Socket, netlinkSock int, netlin
 						reqPeerLock.Lock()
 						reqPeer[i] = peerEndpointPtr{
 							peer:     peer,
-							endpoint: &peer.endpoint.val,
+							endpoint: &peer.endpoint.val[0],
 						}
 						reqPeerLock.Unlock()
 						peer.endpoint.Unlock()

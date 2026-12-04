@@ -46,11 +46,12 @@ import (
  */
 
 type QueueOutboundElement struct {
-	buffer  mem.Buf  // holds the packet data
-	packet  []byte   // slice of "buffer" (always!)
-	nonce   uint64   // nonce for encryption
-	keypair *Keypair // keypair for encryption
-	peer    *Peer    // related peer
+	buffer   mem.Buf      // holds the packet data
+	packet   []byte       // slice of "buffer" (always!)
+	nonce    uint64       // nonce for encryption
+	keypair  *Keypair     // keypair for encryption
+	peer     *Peer        // related peer
+	endpoint udp.Endpoint // if the element is bound for a specific endpoint
 }
 
 type QueueOutboundElementsContainer struct {
@@ -81,6 +82,7 @@ func (elem *QueueOutboundElement) clearPointers() {
 	elem.packet = nil
 	elem.keypair = nil
 	elem.peer = nil
+	elem.endpoint = nil
 }
 
 /* Queues a keepalive if no packets are queued for peer
@@ -137,10 +139,21 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 	_ = msg.marshal(packet)
 	peer.cookieGenerator.AddMacs(packet)
 
-	peer.timersAnyAuthenticatedPacketTraversal()
+	peer.timersAnyAuthenticatedPacketTraversal(false)
 	peer.timersAnyAuthenticatedPacketSent()
 
-	err = peer.sendMessage(packet)
+	// try a different endpoint every time
+	peer.endpoint.Lock()
+	if len(peer.endpoint.val) == 0 {
+		peer.endpoint.Unlock()
+		peer.device.log.Verbosef("%v - Cannot send handshake initiation, no endpoints available", peer)
+		return nil
+	}
+	peer.endpoint.lastInitIndex = (peer.endpoint.lastInitIndex + 1) % len(peer.endpoint.val)
+	endpoint := peer.endpoint.val[peer.endpoint.lastInitIndex]
+	peer.endpoint.Unlock()
+
+	err = peer.sendMessage(packet, endpoint)
 	if err != nil {
 		peer.device.log.Errorf("%v - Failed to send handshake initiation: %v", peer, err)
 	}
@@ -149,7 +162,7 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 	return err
 }
 
-func (peer *Peer) SendHandshakeResponse() error {
+func (peer *Peer) SendHandshakeResponse(srcEndpoint udp.Endpoint) error {
 	peer.handshake.mutex.Lock()
 	peer.handshake.lastSentHandshake = time.Now()
 	peer.handshake.mutex.Unlock()
@@ -173,25 +186,25 @@ func (peer *Peer) SendHandshakeResponse() error {
 	}
 
 	peer.timersSessionDerived()
-	peer.timersAnyAuthenticatedPacketTraversal()
+	peer.timersAnyAuthenticatedPacketTraversal(false)
 	peer.timersAnyAuthenticatedPacketSent()
 
 	// TODO: allocation could be avoided
-	err = peer.sendMessage(packet)
+	err = peer.sendMessage(packet, srcEndpoint)
 	if err != nil {
 		peer.device.log.Errorf("%v - Failed to send handshake response: %v", peer, err)
 	}
 	return err
 }
 
-// sendMessage sends a copy of msg, a handshake message, to the peer.
-func (peer *Peer) sendMessage(msg []byte) error {
+// sendMessage sends a copy of msg, a handshake message, to the peer at endpoint.
+func (peer *Peer) sendMessage(msg []byte, endpoint udp.Endpoint) error {
 	buf, ok := peer.device.copyMessage(msg)
 	if !ok {
 		return mem.ErrNoBuffer
 	}
 	defer buf.Release()
-	return peer.SendBuffers([]mem.Buf{buf})
+	return peer.SendBuffers([]mem.Buf{buf}, []udp.Endpoint{endpoint})
 }
 
 func (device *Device) SendHandshakeCookie(initiatingElem *QueueHandshakeElement) error {
@@ -384,14 +397,24 @@ func (peer *Peer) pushStaged(c *QueueOutboundElementsContainer) bool {
 	}
 }
 
+// usableKeypair returns the keypair to send with, or nil if the peer needs a
+// handshake first.
+func (peer *Peer) usableKeypair() *Keypair {
+	keypair := peer.keypairs.Current()
+	if keypair == nil || keypair.sendNonce.Load() >= RejectAfterMessages || time.Since(keypair.created) >= RejectAfterTime {
+		return nil
+	}
+	return keypair
+}
+
 func (peer *Peer) SendStagedPackets() {
 top:
 	if len(peer.queue.staged) == 0 || !peer.device.isUp() {
 		return
 	}
 
-	keypair := peer.keypairs.Current()
-	if keypair == nil || keypair.sendNonce.Load() >= RejectAfterMessages || time.Since(keypair.created) >= RejectAfterTime {
+	keypair := peer.usableKeypair()
+	if keypair == nil {
 		peer.SendHandshakeInitiation(false)
 		return
 	}
@@ -483,6 +506,21 @@ func calculatePaddingSize(packetSize, mtu int) int {
 	return paddedSize - lastUnit
 }
 
+// makeRoom moves elem's packet to a buffer from the pool unless its buffer has
+// room around it for the header, the padding for mtu and the tag, as a packet
+// forwarded from another peer may not. It reports false if no buffer was
+// available.
+func (device *Device) makeRoom(elem *QueueOutboundElement, mtu int) bool {
+	paddingSize := calculatePaddingSize(elem.buffer.Len(), mtu)
+	if elem.buffer.Headroom() >= MessageTransportHeaderSize && elem.buffer.Tailroom() >= paddingSize+chacha20poly1305.Overhead {
+		return true
+	}
+	moved, ok := device.copyMessage(elem.buffer.Packet())
+	releaseBuffer(elem.buffer)
+	elem.buffer = moved
+	return ok
+}
+
 /* Encrypts the elements in the queue
  * and marks them for sequential consumption (by releasing the mutex)
  *
@@ -496,7 +534,12 @@ func (device *Device) RoutineEncryption(id int) {
 	device.log.Verbosef("Routine: encryption worker %d - started", id)
 
 	for elemsContainer := range device.queue.encryption.c {
+		mtu := int(device.tun.mtu.Load())
 		for _, elem := range elemsContainer.elems {
+			if !device.makeRoom(elem, mtu) {
+				elem.packet = nil
+				continue
+			}
 			off := elem.buffer.Headroom()
 			window := elem.buffer.Bytes()
 
@@ -513,7 +556,7 @@ func (device *Device) RoutineEncryption(id int) {
 
 			// pad content to multiple of 16
 			elem.packet = window[off : off+elem.buffer.Len()]
-			paddingSize := calculatePaddingSize(len(elem.packet), int(device.tun.mtu.Load()))
+			paddingSize := calculatePaddingSize(len(elem.packet), mtu)
 			elem.packet = append(elem.packet, paddingZeros[:paddingSize]...)
 
 			// encrypt content and release to consumer
@@ -531,6 +574,39 @@ func (device *Device) RoutineEncryption(id int) {
 	}
 }
 
+// partitionBuffersByEndpoint appends bufs to outBufs grouped by endpoint, and
+// their endpoints to outEps, keeping the order of the buffers of each endpoint.
+// A nil endpoint is the peer's default endpoint.
+func partitionBuffersByEndpoint(bufs []mem.Buf, eps []udp.Endpoint, outBufs *[]mem.Buf, outEps *[]udp.Endpoint, peer *Peer) error {
+	// use a naive O(n^2) algorithm since n is expected to be small
+	peer.endpoint.Lock()
+	for i := range eps {
+		if eps[i] == nil {
+			if len(peer.endpoint.val) == 0 {
+				peer.endpoint.Unlock()
+				return errors.New("no known endpoints for peer")
+			}
+			eps[i] = peer.endpoint.val[0]
+		}
+	}
+	peer.endpoint.Unlock()
+
+	for i := range bufs {
+		if eps[i] == nil {
+			continue // in an earlier group
+		}
+		current := eps[i]
+		for j := i; j < len(bufs); j++ {
+			if eps[j] == current {
+				*outBufs = append(*outBufs, bufs[j])
+				*outEps = append(*outEps, current)
+				eps[j] = nil
+			}
+		}
+	}
+	return nil
+}
+
 func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
 	device := peer.device
 	defer func() {
@@ -540,9 +616,15 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
 	device.log.Verbosef("%v - Routine: sequential sender - started", peer)
 
 	bufs := make([]mem.Buf, 0, maxBatchSize)
+	parBufs := make([]mem.Buf, 0, maxBatchSize)
+	eps := make([]udp.Endpoint, 0, maxBatchSize)
+	parEps := make([]udp.Endpoint, 0, maxBatchSize)
 
 	for elemsContainer := range peer.queue.outbound.c {
 		bufs = bufs[:0]
+		eps = eps[:0]
+		parBufs = parBufs[:0]
+		parEps = parEps[:0]
 		if elemsContainer == nil {
 			return
 		}
@@ -564,16 +646,23 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
 		dataSent := false
 		elemsContainer.Lock()
 		for _, elem := range elemsContainer.elems {
+			if elem.packet == nil {
+				continue // no buffer to encrypt it in
+			}
 			if len(elem.packet) != MessageKeepaliveSize {
 				dataSent = true
 			}
 			bufs = append(bufs, elem.buffer)
+			eps = append(eps, elem.endpoint)
 		}
 
-		peer.timersAnyAuthenticatedPacketTraversal()
+		peer.timersAnyAuthenticatedPacketTraversal(false)
 		peer.timersAnyAuthenticatedPacketSent()
 
-		err := peer.SendBuffers(bufs)
+		err := partitionBuffersByEndpoint(bufs, eps, &parBufs, &parEps, peer)
+		if err == nil && len(parBufs) > 0 {
+			err = peer.SendBuffers(parBufs, parEps)
+		}
 		if dataSent {
 			peer.timersDataSent()
 		}

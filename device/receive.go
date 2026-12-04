@@ -373,7 +373,7 @@ func (device *Device) RoutineHandshake(id int) {
 
 			// update timers
 
-			peer.timersAnyAuthenticatedPacketTraversal()
+			peer.timersAnyAuthenticatedPacketTraversal(true)
 			peer.timersAnyAuthenticatedPacketReceived()
 
 			// update endpoint
@@ -382,7 +382,7 @@ func (device *Device) RoutineHandshake(id int) {
 			device.log.Verbosef("%v - Received handshake initiation", peer)
 			peer.rxBytes.Add(uint64(len(elem.packet)))
 
-			peer.SendHandshakeResponse()
+			peer.SendHandshakeResponse(elem.endpoint)
 
 		case MessageResponseType:
 
@@ -411,7 +411,7 @@ func (device *Device) RoutineHandshake(id int) {
 
 			// update timers
 
-			peer.timersAnyAuthenticatedPacketTraversal()
+			peer.timersAnyAuthenticatedPacketTraversal(true)
 			peer.timersAnyAuthenticatedPacketReceived()
 
 			// derive keypair
@@ -441,6 +441,7 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 	device.log.Verbosef("%v - Routine: sequential receiver - started", peer)
 
 	bufs := make([]mem.Buf, 0, maxBatchSize)
+	inbound := make([]InboundPacket, 0, maxBatchSize)
 
 	for elemsContainer := range peer.queue.inbound.c {
 		if elemsContainer == nil {
@@ -473,6 +474,15 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 				continue
 			}
 			dataPacketReceived = true
+
+			if device.hooks.Receive != nil {
+				// Decryption left the packet right after the header, so the
+				// buffer hands it on without a copy.
+				elem.buffer.SetPacket(elem.buffer.Headroom()+MessageTransportOffsetContent, len(elem.packet))
+				inbound = append(inbound, InboundPacket{Buffer: elem.buffer, Endpoint: elem.endpoint})
+				elem.buffer = mem.Buf{}
+				continue
+			}
 
 			switch elem.packet[0] >> 4 {
 			case 4:
@@ -521,11 +531,16 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 		if validTailPacket >= 0 {
 			peer.SetEndpointFromPacket(elemsContainer.elems[validTailPacket].endpoint)
 			peer.keepKeyFreshReceiving()
-			peer.timersAnyAuthenticatedPacketTraversal()
+			peer.timersAnyAuthenticatedPacketTraversal(true)
 			peer.timersAnyAuthenticatedPacketReceived()
 		}
 		if dataPacketReceived {
 			peer.timersDataReceived()
+		}
+		if len(inbound) > 0 {
+			device.hooks.Receive(peer, inbound)
+			clear(inbound)
+			inbound = inbound[:0]
 		}
 		if len(bufs) > 0 {
 			_, err := device.tun.device.Write(bufs)
